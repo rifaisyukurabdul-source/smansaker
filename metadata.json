@@ -1,0 +1,6 @@
+{
+  "name": "SMANSAKER",
+  "description": "Aplikasi Android resmi untuk mengakses portal digital SMA Negeri 1 Kerjo - Karanganyar (https://app-smansaker.netlify.app/).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
