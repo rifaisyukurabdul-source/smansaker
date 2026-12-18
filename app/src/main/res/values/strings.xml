@@ -14,6 +14,7 @@
     <string name="action_clear_cache">Bersihkan cache</string>
     <string name="action_about">Tentang aplikasi</string>
     <string name="offline_title">Koneksi Terputus</string>
+    <string name="offline_banner">Koneksi internet terputus</string>
     <string name="offline_description">Tidak dapat terhubung ke server SMANSAKER. Periksa koneksi Wi-Fi atau data seluler Anda lalu coba lagi.</string>
     <string name="error_title">Halaman Gagal Dimuat</string>
     <string name="error_description">Terjadi kendala saat membuka halaman (%1$s). Silakan muat ulang halaman.</string>
@@ -31,4 +32,21 @@
     <string name="cd_school_emblem">Logo SMANSAKER</string>
     <string name="cd_offline_illustration">Ilustrasi koneksi terputus</string>
     <string name="share_chooser_title">Bagikan tautan SMANSAKER</string>
+    <string name="action_auto_login">Akun &amp; masuk otomatis</string>
+    <string name="creds_title">Akun Masuk Otomatis</string>
+    <string name="creds_subtitle">Simpan username dan kata sandi secara terenkripsi di perangkat untuk masuk otomatis ke SMANSAKER.</string>
+    <string name="creds_username_label">Username / Email / NIS</string>
+    <string name="creds_password_label">Kata Sandi</string>
+    <string name="creds_auto_login_switch">Masuk otomatis saat aplikasi dibuka</string>
+    <string name="creds_save_btn">Simpan</string>
+    <string name="creds_delete_btn">Hapus</string>
+    <string name="creds_cancel_btn">Batal</string>
+    <string name="creds_toggle_visibility">Tampilkan atau sembunyikan kata sandi</string>
+    <string name="creds_saved_msg">Akun masuk otomatis disimpan</string>
+    <string name="creds_deleted_msg">Akun tersimpan dihapus</string>
+    <string name="creds_auto_login_failed">Masuk otomatis gagal. Periksa username/kata sandi di menu Akun &amp; masuk otomatis.</string>
+    <string name="save_prompt_title">Simpan Akun Masuk?</string>
+    <string name="save_prompt_body">Simpan akun \"%1$s\" agar otomatis masuk saat membuka SMANSAKER?</string>
+    <string name="save_prompt_confirm">Simpan Akun</string>
+    <string name="save_prompt_dismiss">Lain Kali</string>
 </resources>

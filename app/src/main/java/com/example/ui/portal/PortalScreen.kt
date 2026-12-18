@@ -7,10 +7,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -36,6 +38,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,11 +114,26 @@ fun PortalScreen(
     }
   }
 
+  LaunchedEffect(viewModel) {
+    viewModel.autoReloadEvents.collect {
+      webViewRef?.reload()
+    }
+  }
+
+  LaunchedEffect(viewModel) {
+    viewModel.autoLoginFailedEvents.collect {
+      showMessage(context.getString(R.string.creds_auto_login_failed))
+    }
+  }
+
   DisposableEffect(lifecycleOwner, webViewRef) {
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_RESUME -> webViewRef?.onResume()
-        Lifecycle.Event.ON_PAUSE -> webViewRef?.onPause()
+        Lifecycle.Event.ON_PAUSE -> {
+          webViewRef?.onPause()
+          CookieManager.getInstance().flush()
+        }
         else -> Unit
       }
     }
@@ -166,6 +184,7 @@ fun PortalScreen(
             webViewRef?.loadUrl(PortalConstants.PORTAL_HOME_URL)
           },
           onToggleFullscreen = { viewModel.toggleFullscreenMode() },
+          onOpenCredentials = { viewModel.setShowCredentialsDialog(true) },
           onShare = {
             val shareIntent =
               Intent(Intent.ACTION_SEND).apply {
@@ -209,7 +228,7 @@ fun PortalScreen(
           }
         ),
     ) {
-      Column(
+      AndroidView(
         modifier = Modifier
           .fillMaxSize()
           .then(
@@ -218,102 +237,162 @@ fun PortalScreen(
             } else {
               Modifier
             }
-          ),
-      ) {
-        Box(modifier = Modifier.weight(1f)) {
-          AndroidView(
-            modifier = Modifier.fillMaxSize().testTag("portal_webview"),
-            factory = { ctx ->
-              WebView(ctx).apply {
-                layoutParams =
-                  ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                  )
+          )
+          .testTag("portal_webview"),
+        factory = { ctx ->
+          WebView(ctx).apply {
+            layoutParams =
+              ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+              )
 
-                val webView = this
-                CookieManager.getInstance().apply {
-                  setAcceptCookie(true)
-                  setAcceptThirdPartyCookies(webView, true)
-                }
+            val webView = this
+            CookieManager.getInstance().apply {
+              setAcceptCookie(true)
+              setAcceptThirdPartyCookies(webView, true)
+            }
 
-                settings.apply {
-                  javaScriptEnabled = true
-                  domStorageEnabled = true
-                  databaseEnabled = true
-                  loadWithOverviewMode = true
-                  useWideViewPort = true
-                  setSupportZoom(true)
-                  builtInZoomControls = true
-                  displayZoomControls = false
-                  cacheMode = WebSettings.LOAD_DEFAULT
-                  mediaPlaybackRequiresUserGesture = false
-                  javaScriptCanOpenWindowsAutomatically = true
-                  mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                  allowFileAccess = false
-                  allowContentAccess = true
-                }
+            settings.apply {
+              javaScriptEnabled = true
+              domStorageEnabled = true
+              setGeolocationEnabled(false)
+              loadWithOverviewMode = true
+              useWideViewPort = true
+              setSupportZoom(true)
+              builtInZoomControls = true
+              displayZoomControls = false
+              cacheMode = WebSettings.LOAD_DEFAULT
+              mediaPlaybackRequiresUserGesture = false
+              javaScriptCanOpenWindowsAutomatically = true
+              mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+              allowFileAccess = false
+              allowContentAccess = true
+            }
 
-                webViewClient =
-                  object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                      view: WebView?,
-                      request: WebResourceRequest?,
-                    ): Boolean {
-                      val uri = request?.url ?: return false
-                      return handleUrlNavigation(
-                        context = ctx,
-                        uri = uri,
-                        onLoadFallbackUrl = { fallback -> view?.loadUrl(fallback) },
-                        onExternalError = {
-                          showMessage(ctx.getString(R.string.msg_no_external_app))
-                        },
-                      )
-                    }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+              importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            }
 
-                    override fun onPageStarted(
-                      view: WebView?,
-                      url: String?,
-                      favicon: Bitmap?,
-                    ) {
-                      viewModel.onPageStarted(
-                        url = url,
-                        canGoBack = view?.canGoBack() == true,
-                        canGoForward = view?.canGoForward() == true,
-                      )
-                    }
+            var lastAutoLoginCheckedUrl: String? = null
 
-                    override fun onPageFinished(view: WebView?, url: String?) {
+            fun triggerAuthHelpers(targetWebView: WebView?, url: String?) {
+              if (!isTrustedPortalUrl(url)) return
+              targetWebView?.evaluateJavascript(WebAuthScript.CAPTURE_LOGIN_SCRIPT, null)
+              val creds = viewModel.consumeAutoLoginCredentialsIfEligible() ?: return
+              targetWebView?.evaluateJavascript(
+                WebAuthScript.buildAutoLoginScript(creds.username, creds.password),
+                null,
+              )
+            }
+
+            val authBridge =
+              object {
+                @JavascriptInterface
+                fun onCredentialsSubmitted(username: String?, password: String?) {
+                  post {
+                    if (isTrustedPortalUrl(this@apply.url)) {
                       CookieManager.getInstance().flush()
-                      viewModel.onPageFinished(
-                        url = url,
-                        canGoBack = view?.canGoBack() == true,
-                        canGoForward = view?.canGoForward() == true,
-                      )
-                    }
-
-                    override fun onReceivedError(
-                      view: WebView?,
-                      request: WebResourceRequest?,
-                      error: WebResourceError?,
-                    ) {
-                      if (request?.isForMainFrame == true) {
-                        val description = error?.description?.toString()
-                        viewModel.onMainFrameError(description)
-                      }
-                    }
-
-                    override fun doUpdateVisitedHistory(
-                      view: WebView?,
-                      url: String?,
-                      isReload: Boolean,
-                    ) {
-                      viewModel.onNavigationHistoryUpdated(
-                        canGoBack = view?.canGoBack() == true,
-                        canGoForward = view?.canGoForward() == true,
+                      viewModel.onCredentialsSubmittedFromWeb(
+                        username = username.orEmpty(),
+                        password = password.orEmpty(),
                       )
                     }
                   }
+                }
+
+                @JavascriptInterface
+                fun onAutoLoginSubmitted() {
+                  post {
+                    if (isTrustedPortalUrl(this@apply.url)) {
+                      CookieManager.getInstance().flush()
+                      viewModel.onAutoLoginSubmitted()
+                    }
+                  }
+                }
+
+                @JavascriptInterface
+                fun onLoginFormAbsent() {
+                  post {
+                    if (isTrustedPortalUrl(this@apply.url)) {
+                      viewModel.onLoginFormAbsent()
+                    }
+                  }
+                }
+              }
+
+            addJavascriptInterface(authBridge, "SmansakerAuthBridge")
+
+            webViewClient =
+              object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                  view: WebView?,
+                  request: WebResourceRequest?,
+                ): Boolean {
+                  val uri = request?.url ?: return false
+                  return handleUrlNavigation(
+                    context = ctx,
+                    uri = uri,
+                    onLoadFallbackUrl = { fallback -> view?.loadUrl(fallback) },
+                    onExternalError = {
+                      showMessage(ctx.getString(R.string.msg_no_external_app))
+                    },
+                  )
+                }
+
+                override fun onPageStarted(
+                  view: WebView?,
+                  url: String?,
+                  favicon: Bitmap?,
+                ) {
+                  lastAutoLoginCheckedUrl = null
+                  viewModel.onPageStarted(
+                    url = url,
+                    canGoBack = view?.canGoBack() == true,
+                    canGoForward = view?.canGoForward() == true,
+                  )
+                }
+
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                  viewModel.onPageCommitVisible()
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                  lastAutoLoginCheckedUrl = url
+                  viewModel.onPageFinished(
+                    url = url,
+                    canGoBack = view?.canGoBack() == true,
+                    canGoForward = view?.canGoForward() == true,
+                  )
+                  triggerAuthHelpers(view, url)
+                }
+
+                override fun onReceivedError(
+                  view: WebView?,
+                  request: WebResourceRequest?,
+                  error: WebResourceError?,
+                ) {
+                  if (request?.isForMainFrame == true) {
+                    val description = error?.description?.toString()
+                    viewModel.onMainFrameError(description)
+                  }
+                }
+
+                override fun doUpdateVisitedHistory(
+                  view: WebView?,
+                  url: String?,
+                  isReload: Boolean,
+                ) {
+                  viewModel.onNavigationHistoryUpdated(
+                    canGoBack = view?.canGoBack() == true,
+                    canGoForward = view?.canGoForward() == true,
+                  )
+                  if (!isReload && url != null && url != lastAutoLoginCheckedUrl) {
+                    lastAutoLoginCheckedUrl = url
+                    triggerAuthHelpers(view, url)
+                  }
+                }
+              }
 
                 webChromeClient =
                   object : WebChromeClient() {
@@ -384,8 +463,6 @@ fun PortalScreen(
               }
             },
           )
-        }
-      }
 
       if (uiState.errorDescription != null || (!uiState.isOnline && !uiState.hasCompletedInitialLoad)) {
         PortalErrorView(
@@ -399,12 +476,25 @@ fun PortalScreen(
             viewModel.clearError()
             webViewRef?.loadUrl(PortalConstants.PORTAL_HOME_URL)
           },
+          modifier =
+            if (customVideoView == null) {
+              Modifier.windowInsetsPadding(WindowInsets.statusBars)
+            } else {
+              Modifier
+            },
         )
       }
 
       PortalProgressOverlay(
         isLoading = uiState.isLoading && uiState.hasCompletedInitialLoad && customVideoView == null,
         progress = uiState.progress,
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          .windowInsetsPadding(WindowInsets.statusBars),
+      )
+
+      OfflineBanner(
+        visible = !uiState.isOnline && uiState.hasCompletedInitialLoad && uiState.errorDescription == null && customVideoView == null,
         modifier = Modifier
           .align(Alignment.TopCenter)
           .windowInsetsPadding(WindowInsets.statusBars),
@@ -458,6 +548,48 @@ fun PortalScreen(
       },
     )
   }
+
+  if (uiState.showCredentialsDialog) {
+    CredentialsDialog(
+      initialUsername = uiState.savedUsername,
+      initialPassword = uiState.savedPassword,
+      initialAutoLogin = uiState.autoLoginEnabled,
+      hasSavedCredentials = uiState.hasSavedCredentials,
+      onSave = { username, password, autoLogin ->
+        viewModel.saveCredentials(username, password, autoLogin)
+        showMessage(context.getString(R.string.creds_saved_msg))
+        if (autoLogin && isTrustedPortalUrl(webViewRef?.url)) {
+          webViewRef?.evaluateJavascript(
+            WebAuthScript.buildAutoLoginScript(username.trim(), password),
+            null,
+          )
+        }
+      },
+      onDelete = {
+        viewModel.clearSavedCredentials()
+        showMessage(context.getString(R.string.creds_deleted_msg))
+      },
+      onDismiss = { viewModel.setShowCredentialsDialog(false) },
+    )
+  }
+
+  uiState.pendingSavePrompt?.let { pending ->
+    SaveLoginPromptDialog(
+      username = pending.username,
+      onSave = {
+        viewModel.confirmSavePrompt()
+        showMessage(context.getString(R.string.creds_saved_msg))
+      },
+      onDismiss = { viewModel.dismissSavePrompt() },
+    )
+  }
+}
+
+private fun isTrustedPortalUrl(url: String?): Boolean {
+  if (url.isNullOrBlank()) return false
+  val uri = Uri.parse(url)
+  return uri.scheme.equals("https", ignoreCase = true) &&
+    uri.host.equals(PortalConstants.PORTAL_HOST, ignoreCase = true)
 }
 
 private val EXTERNAL_APP_HOSTS =
