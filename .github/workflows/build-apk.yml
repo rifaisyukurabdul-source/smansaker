@@ -7,6 +7,9 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -39,10 +42,19 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk SMANSAKER.apk
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: SMANSAKER Android (APK Siap Pasang)
+          files: SMANSAKER.apk
+          make_latest: true
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: SMANSAKER-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: SMANSAKER.apk
           retention-days: 30
