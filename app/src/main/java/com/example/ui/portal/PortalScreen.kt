@@ -1,18 +1,24 @@
 package com.example.ui.portal
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -34,8 +40,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,12 +57,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import java.io.File
 import kotlinx.coroutines.launch
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -71,6 +82,12 @@ fun PortalScreen(
 
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+  var pendingFileChooserParams by remember {
+    mutableStateOf<WebChromeClient.FileChooserParams?>(null)
+  }
+  var pendingPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+  var pendingCameraCaptureForFileChooser by remember { mutableStateOf(false) }
+  var pendingCameraOutputUri by remember { mutableStateOf<Uri?>(null) }
   var customVideoView by remember { mutableStateOf<View?>(null) }
   var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
@@ -81,22 +98,109 @@ fun PortalScreen(
     }
   }
 
+  fun showCameraPermissionDeniedMessage() {
+    coroutineScope.launch {
+      snackbarHostState.currentSnackbarData?.dismiss()
+      val result =
+        snackbarHostState.showSnackbar(
+          message = context.getString(R.string.msg_camera_permission_denied),
+          actionLabel = context.getString(R.string.action_open_settings),
+          duration = SnackbarDuration.Long,
+        )
+      if (result == SnackbarResult.ActionPerformed) {
+        openAppSettings(context)
+      }
+    }
+  }
+
   val fileChooserLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
       val callback = pendingFileCallback
+      val captureUri = pendingCameraOutputUri
       pendingFileCallback = null
+      pendingFileChooserParams = null
+      pendingCameraOutputUri = null
       if (callback != null) {
         val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-        if (uris != null) {
-          callback.onReceiveValue(uris)
-        } else {
-          val clipData = result.data?.clipData
-          if (result.resultCode == android.app.Activity.RESULT_OK && clipData != null) {
+        when {
+          uris != null -> callback.onReceiveValue(uris)
+          result.resultCode == Activity.RESULT_OK && captureUri != null ->
+            callback.onReceiveValue(arrayOf(captureUri))
+          result.resultCode == Activity.RESULT_OK && result.data?.clipData != null -> {
+            val clipData = result.data!!.clipData!!
             val picked = Array(clipData.itemCount) { idx -> clipData.getItemAt(idx).uri }
             callback.onReceiveValue(picked)
-          } else {
-            callback.onReceiveValue(null)
           }
+          else -> callback.onReceiveValue(null)
+        }
+      }
+    }
+
+  fun launchStandardFileChooser(params: WebChromeClient.FileChooserParams?) {
+    pendingCameraOutputUri = null
+    try {
+      val intent =
+        params?.createIntent()
+          ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+          }
+      fileChooserLauncher.launch(intent)
+    } catch (_: ActivityNotFoundException) {
+      pendingFileCallback?.onReceiveValue(null)
+      pendingFileCallback = null
+      pendingFileChooserParams = null
+      showMessage(context.getString(R.string.msg_no_external_app))
+    }
+  }
+
+  fun launchCameraCaptureIntent(params: WebChromeClient.FileChooserParams?) {
+    try {
+      val outputUri = createCameraCaptureUri(context)
+      pendingCameraOutputUri = outputUri
+      val cameraIntent =
+        Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+          putExtra(MediaStore.EXTRA_OUTPUT, outputUri)
+          addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+      fileChooserLauncher.launch(cameraIntent)
+    } catch (_: Exception) {
+      pendingCameraOutputUri = null
+      if (params != null) {
+        launchStandardFileChooser(params)
+      } else {
+        pendingFileCallback?.onReceiveValue(null)
+        pendingFileCallback = null
+        pendingFileChooserParams = null
+        showMessage(context.getString(R.string.msg_camera_unavailable))
+      }
+    }
+  }
+
+  val cameraPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      val webPermissionRequest = pendingPermissionRequest
+      pendingPermissionRequest = null
+
+      val waitingForFileCapture = pendingCameraCaptureForFileChooser
+      val savedParams = pendingFileChooserParams
+      pendingCameraCaptureForFileChooser = false
+
+      if (webPermissionRequest != null) {
+        if (granted) {
+          webPermissionRequest.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+        } else {
+          webPermissionRequest.deny()
+          showCameraPermissionDeniedMessage()
+        }
+      }
+
+      if (waitingForFileCapture) {
+        if (granted) {
+          launchCameraCaptureIntent(savedParams)
+        } else {
+          showCameraPermissionDeniedMessage()
+          launchStandardFileChooser(savedParams)
         }
       }
     }
@@ -145,8 +249,13 @@ fun PortalScreen(
 
   DisposableEffect(Unit) {
     onDispose {
+      pendingPermissionRequest?.deny()
+      pendingPermissionRequest = null
+      pendingCameraCaptureForFileChooser = false
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
+      pendingFileChooserParams = null
+      pendingCameraOutputUri = null
       webViewRef?.apply {
         stopLoading()
         destroy()
@@ -404,6 +513,38 @@ fun PortalScreen(
                       viewModel.onTitleReceived(title)
                     }
 
+                    override fun onPermissionRequest(request: PermissionRequest?) {
+                      if (request == null) return
+                      val originUrl = request.origin?.toString()
+                      val wantsVideo =
+                        request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+
+                      if (!wantsVideo || !isTrustedPortalUrl(originUrl)) {
+                        request.deny()
+                        return
+                      }
+
+                      val hasCameraPermission =
+                        ContextCompat.checkSelfPermission(
+                          ctx,
+                          Manifest.permission.CAMERA,
+                        ) == PackageManager.PERMISSION_GRANTED
+
+                      if (hasCameraPermission) {
+                        request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                      } else {
+                        pendingPermissionRequest?.deny()
+                        pendingPermissionRequest = request
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                      }
+                    }
+
+                    override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                      if (pendingPermissionRequest == request) {
+                        pendingPermissionRequest = null
+                      }
+                    }
+
                     override fun onShowFileChooser(
                       webView: WebView?,
                       filePathCallback: ValueCallback<Array<Uri>>?,
@@ -411,21 +552,35 @@ fun PortalScreen(
                     ): Boolean {
                       pendingFileCallback?.onReceiveValue(null)
                       pendingFileCallback = filePathCallback
-                      return try {
-                        val intent =
-                          fileChooserParams?.createIntent()
-                            ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                              addCategory(Intent.CATEGORY_OPENABLE)
-                              type = "*/*"
-                            }
-                        fileChooserLauncher.launch(intent)
-                        true
-                      } catch (_: ActivityNotFoundException) {
-                        pendingFileCallback?.onReceiveValue(null)
-                        pendingFileCallback = null
-                        showMessage(ctx.getString(R.string.msg_no_external_app))
-                        false
+                      pendingFileChooserParams = fileChooserParams
+
+                      val acceptTypes = fileChooserParams?.acceptTypes.orEmpty()
+                      val wantsImageCapture =
+                        fileChooserParams?.isCaptureEnabled == true &&
+                          (acceptTypes.isEmpty() ||
+                            acceptTypes.any { type ->
+                              type.isBlank() ||
+                                type.startsWith("image/", ignoreCase = true) ||
+                                type == "*/*"
+                            })
+
+                      if (wantsImageCapture) {
+                        val hasCameraPermission =
+                          ContextCompat.checkSelfPermission(
+                            ctx,
+                            Manifest.permission.CAMERA,
+                          ) == PackageManager.PERMISSION_GRANTED
+                        if (hasCameraPermission) {
+                          launchCameraCaptureIntent(fileChooserParams)
+                        } else {
+                          pendingCameraCaptureForFileChooser = true
+                          cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                        return true
                       }
+
+                      launchStandardFileChooser(fileChooserParams)
+                      return pendingFileCallback != null
                     }
 
                     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -658,6 +813,29 @@ private fun openExternalUri(
   } catch (_: Exception) {
     onError()
   }
+}
+
+private fun openAppSettings(context: Context) {
+  try {
+    val intent =
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    context.startActivity(intent)
+  } catch (_: Exception) {
+    // Ignore if device settings activity cannot be opened.
+  }
+}
+
+private fun createCameraCaptureUri(context: Context): Uri {
+  val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+  val photoFile = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+  return FileProvider.getUriForFile(
+    context,
+    "${context.packageName}.fileprovider",
+    photoFile,
+  )
 }
 
 private fun startFileDownload(

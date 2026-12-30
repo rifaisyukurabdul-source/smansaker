@@ -49,4 +49,7 @@
     <string name="save_prompt_body">Simpan akun \"%1$s\" agar otomatis masuk saat membuka SMANSAKER?</string>
     <string name="save_prompt_confirm">Simpan Akun</string>
     <string name="save_prompt_dismiss">Lain Kali</string>
+    <string name="msg_camera_permission_denied">Izin kamera ditolak. Aktifkan izin kamera di Pengaturan agar fitur kamera dapat digunakan.</string>
+    <string name="action_open_settings">Pengaturan</string>
+    <string name="msg_camera_unavailable">Kamera tidak tersedia di perangkat ini</string>
 </resources>
